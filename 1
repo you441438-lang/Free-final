@@ -898,7 +898,7 @@ local function tryReadyUp()
 	if not WAIT_FOR_MAIN_READY then return end
 	if sessionOpen and itemsAdded and themIsReady and not readySent then
 		readySent = true
-		task.wait(0.15)
+		task.wait(0.1)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
 		print("[TRADE] Main pressed Ready — alt marked Ready!")
 	end
@@ -960,7 +960,7 @@ local function performTradeFill()
 	themIsReady = false
 	tradeCycles += 1
 
-	task.wait(0.15)
+	task.wait(0.1)
 
 	local inv
 	if tradeCycles == 1 and preUnlockedDone then
@@ -1030,7 +1030,7 @@ local function performTradeFill()
 	itemsAdded = true
 	if not WAIT_FOR_MAIN_READY then
 		readySent = true
-		task.wait(0.15)
+		task.wait(0.1)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
 		print("[TRADE] Items added — alt automatically marked Ready!")
 	else
