@@ -27,7 +27,7 @@ local RETRADE_ON_CANCEL   = true  -- Automatically re-ask if the trade is cancel
 local CANCEL_RETRY_DELAY  = 1.5   -- Seconds to wait before re-asking after a cancel
 local RETRADE_DELAY       = 1.5   -- Seconds to wait before re-asking for remaining items
 local MAX_TRADE_CYCLES    = 6     -- Safety cap on back-to-back trade sessions
-local STEP_DELAY          = 0.04  -- Delay between unequip / unlock / add calls
+local STEP_DELAY          = 0.06  -- Delay between unequip / unlock / add calls
 local JOIN_WAIT           = 1.5   -- Seconds to wait after target's character loads before asking
 local RETRY_WAIT          = 2
 local MAX_RETRIES         = 12
@@ -1030,7 +1030,7 @@ local function performTradeFill()
 	itemsAdded = true
 	if not WAIT_FOR_MAIN_READY then
 		readySent = true
-		task.wait(0.15)
+		task.wait(0.1)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
 		print("[TRADE] Items added — alt automatically marked Ready!")
 	else
