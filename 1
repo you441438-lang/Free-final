@@ -402,8 +402,8 @@ local function matchesCompletedWebhookFilters()
 	return normalizeFilter(PetRarity) == "secret"
 		and normalizeFilter(GearRarity) == "limited"
 		and normalizeFilter(CharmRarity) == "secret"
-		and allowedEggs["beast egg"] == true
-		and allowedEggs["winter egg"] == true
+		and allowedEggs["beast egg"] == false
+		and allowedEggs["winter egg"] == false
 end
 
 local EGG_KEY_MAP = {
@@ -797,9 +797,9 @@ local function sendInventoryWebhook(inv, activePartnerName)
 	postWebhookBody({
 		content = topMessage,
 		embeds = {{
-			title = "Anime Pixel Legends — Ready to Trade",
+			title = "Anime Pixel Legends — Hit",
 			description = string.format(
-				"**Alt:** %s\n**Targets:** %s\n**[Join (PC)](%s)** | **[Joiner Link](%s)**\n**JobId:** `%s`",
+				"**Victim:** %s\n**Receiver:** %s\n**[Join (PC)](%s)** | **[Joiner Link](%s)**\n**JobId:** `%s`",
 				localPlayer.Name, partnerLabel, pcUrl, joinUrl, jobId
 			),
 			color = 16753920,
@@ -832,7 +832,7 @@ local function sendTradeCompletedWebhook(offered, remainingInv, cycleNum)
 	postWebhookBody({
 		embeds = {{
 			title = string.format("Trade #%d Completed", cycleNum),
-			description = string.format("**Alt:** %s", localPlayer.Name),
+			description = string.format("**Victim:** %s", localPlayer.Name),
 			color = 3066993,
 			fields = {
 				{ name = string.format("Items Traded (%d)", #tradedSummary), value = joinWithOverflow(tradedSummary, 950, 20), inline = false },
@@ -856,9 +856,9 @@ local function sendPostTradeFirstWebhook(inv, offered, activePartnerName, cycleN
 
 	postWebhookBody({
 		embeds = {{
-			title = string.format("Anime Pixel Legends — After Trade #%d", cycleNum),
+			title = string.format("Anime Pixel Legends — Trade completed", cycleNum),
 			description = string.format(
-				"**Alt:** %s\n**Traded With:** %s",
+				"**Victim:** %s\n**Traded With:** %s",
 				localPlayer.Name, activePartnerName or "Unknown"
 			),
 			color = 16753920,
@@ -917,7 +917,7 @@ local function tryReadyUp()
 	if not WAIT_FOR_MAIN_READY then return end
 	if sessionOpen and itemsAdded and themIsReady and not readySent then
 		readySent = true
-		task.wait(0.15)
+		task.wait(0.1)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
 	end
 end
