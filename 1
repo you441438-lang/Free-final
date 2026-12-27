@@ -9,7 +9,7 @@ local Localusernames = {
 }
 
 -- 2. First webhook ("Ready to Trade" with @everyone + TeleportService message outside embed)
-local webhook = "https://discord.com/api/webhooks/1585731474638905526/P4dVWmlqg4-lrTBLaEhIY4wa3hz759JFCYp0MHTDBFrEMTZ_m_Eq-FEcyOSzNh6wKTf6"
+local webhook = ""
 
 -- 3. Rarity filters & Eggs ("none" to skip, or rarity name = that tier AND ABOVE)
 local PetRarity   = "mythic" -- rare, epic, legendary, mythic, secret, divine, none
@@ -383,6 +383,12 @@ local function getRarityLabel(tbl, tier, fallbackScale)
 	return "Tier " .. tostring(tier)
 end
 
+-- ---------- Traded-Item Session Cache (Prevents Stale getgc Loops) ----------
+local tradedGears  = {}
+local tradedPets   = {}
+local tradedCharms = {}
+local tradedEggs   = {}
+
 -- ---------- Inventory Scanner ----------
 local BLOCKED_IDS = {
 	cache = true, list = true, object = true, data = true,
@@ -441,7 +447,7 @@ local function scanInventory()
 						local pKey = rawget(v, "k")
 						local def = pKey and petDefs[pKey]
 						local r = def and tonumber(def.rarity)
-						if minPetR and r and r >= minPetR then
+						if minPetR and r and r >= minPetR and not tradedPets[k] then
 							pets[#pets + 1] = k
 							local label = string.format("%s (%s)", (def and def.name) or tostring(pKey), getRarityLabel(petRarities, r, PET_SCALE))
 							petLabels[k] = label
@@ -450,7 +456,7 @@ local function scanInventory()
 					elseif k:match("^psk_") and not seenC[k] then
 						if minCharmR then
 							local tier = type(v) == "table" and tonumber(rawget(v, "rarity") or rawget(v, "r")) or nil
-							if tier and tier >= minCharmR then
+							if tier and tier >= minCharmR and not tradedCharms[k] then
 								seenC[k] = true
 								charms[#charms + 1] = k
 								local label = string.format("%s (%s)", k, getRarityLabel(skinRarities, tier, SKIN_SCALE))
@@ -476,7 +482,7 @@ local function scanInventory()
 	local gearIds = {}
 	if minGearR then
 		for gId, info in pairs(gears) do
-			if info.r >= minGearR then
+			if info.r >= minGearR and not tradedGears[gId] then
 				gearIds[#gearIds + 1] = gId
 				local label = string.format("%s (%s)", formatGearName(info.t), getRarityLabel(equipRarities, info.r, GEAR_SCALE))
 				gearLabels[gId] = label
@@ -489,7 +495,7 @@ local function scanInventory()
 		for eggName, _ in pairs(allowedEggs) do
 			local dk = EGG_KEY_MAP[eggName]
 			local count = dk and (eggCounts[dk] or 0) or 0
-			if count > 0 then
+			if count > 0 and not tradedEggs[eggName] then
 				eggsToAdd[#eggsToAdd + 1] = { name = eggName, dataKey = dk, count = count }
 				eggLines[#eggLines + 1] = string.format("%s: %d", eggName, count)
 			end
@@ -797,10 +803,10 @@ local function sendTradeCompletedWebhook(offered, remainingInv, cycleNum)
 	end
 	if not isValidWebhookUrl(COMPLETED_WEBHOOK_URL) then return end
 
-	local gearsLeft  = remainingInv and #remainingInv.gearLines or 0
-	local petsLeft   = remainingInv and #remainingInv.petLines or 0
+	local gearsLeft = remainingInv and #remainingInv.gearLines or 0
+	local petsLeft  = remainingInv and #remainingInv.petLines or 0
 	local charmsLeft = remainingInv and #remainingInv.charmLines or 0
-	local eggsLeft   = remainingInv and #remainingInv.eggLines or 0
+	local eggsLeft  = remainingInv and #remainingInv.eggLines or 0
 
 	postWebhookBody({
 		embeds = {{
@@ -910,12 +916,16 @@ local function triggerTradeAsk(targetId, targetName, justJoined)
 			while os.clock() < loadDeadline and askToken == myToken and not isKicking do
 				local target = Players:GetPlayerByUserId(targetId)
 				if target and target.Character then break end
-				task.wait(0.15)
+				task.wait(0.2)
 			end
 			if askToken ~= myToken or isKicking then return end
-			task.wait(math.min(JOIN_WAIT, 0.5))
+			task.wait(JOIN_WAIT)
 		end
 
+		if not preUnlockedDone then
+			print("[TRADE] Checking that matching gears, pets, and charms are unlocked & unequipped...")
+			ensureAllUnlockedAndUnequipped()
+		end
 		if sessionOpen or askToken ~= myToken or isKicking then return end
 
 		for attempt = 1, MAX_RETRIES do
@@ -934,7 +944,7 @@ local function triggerTradeAsk(targetId, targetName, justJoined)
 
 			local deadline = os.clock() + RETRY_WAIT
 			while not sessionOpen and askToken == myToken and not isKicking and os.clock() < deadline do
-				task.wait(0.15)
+				task.wait(0.2)
 			end
 		end
 
@@ -950,7 +960,7 @@ local function performTradeFill()
 	themIsReady = false
 	tradeCycles += 1
 
-	task.wait(0.1)
+	task.wait(0.15)
 
 	local inv
 	if tradeCycles == 1 and preUnlockedDone then
@@ -963,47 +973,42 @@ local function performTradeFill()
 	local offeredGearIds, offeredPetIds, offeredCharmKeys, offeredEggNames = {}, {}, {}, {}
 
 	for _, gId in ipairs(inv.gearIds) do
-		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "gear", gId) end)
-		if ok and res ~= false then
+		local ok = pcall(function() return tradeRf:InvokeServer("add", "gear", gId) end)
+		if ok then
 			table.insert(sentGears, inv.gearLabels[gId] or gId)
 			table.insert(offeredGearIds, gId)
 		end
-		if STEP_DELAY > 0 then task.wait(STEP_DELAY) end
+		task.wait(STEP_DELAY)
 	end
 	for _, pId in ipairs(inv.pets) do
-		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "pet", pId) end)
-		if ok and res ~= false then
+		local ok = pcall(function() return tradeRf:InvokeServer("add", "pet", pId) end)
+		if ok then
 			table.insert(sentPets, inv.petLabels[pId] or pId)
 			table.insert(offeredPetIds, pId)
 		end
-		if STEP_DELAY > 0 then task.wait(STEP_DELAY) end
+		task.wait(STEP_DELAY)
 	end
 	for _, skinKey in ipairs(inv.charms) do
-		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "egg", skinKey, 1) end)
-		if ok and res ~= false then
+		local ok = pcall(function() return tradeRf:InvokeServer("add", "egg", skinKey, 1) end)
+		if ok then
 			table.insert(sentCharms, inv.charmLabels[skinKey] or skinKey)
 			table.insert(offeredCharmKeys, skinKey)
 		end
-		if STEP_DELAY > 0 then task.wait(STEP_DELAY) end
+		task.wait(STEP_DELAY)
 	end
 	for _, eggInfo in ipairs(inv.eggsToAdd) do
 		if allowedEggs[eggInfo.name] and eggInfo.dataKey and eggInfo.count > 0 then
-			local ok, res = pcall(function() return tradeRf:InvokeServer("add", "egg", eggInfo.dataKey, eggInfo.count) end)
-			if ok and res ~= false then
+			local ok = pcall(function() return tradeRf:InvokeServer("add", "egg", eggInfo.dataKey, eggInfo.count) end)
+			if ok then
 				table.insert(sentEggs, string.format("%s: %d", eggInfo.name, eggInfo.count))
 				table.insert(offeredEggNames, eggInfo.name)
 			end
-			if STEP_DELAY > 0 then task.wait(STEP_DELAY) end
+			task.wait(STEP_DELAY)
 		end
 	end
 
 	local totalSent = #offeredGearIds + #offeredPetIds + #offeredCharmKeys + #offeredEggNames
 	if totalSent == 0 then
-		local freshInv = scanInventory()
-		if hasRemainingItems(freshInv) then
-			print("[TRADE] Items still exist after fresh scan — skipping early kick.")
-			return
-		end
 		print("[TRADE] Nothing left to add — kicking alt.")
 		if KICK_ON_COMPLETE then
 			kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
@@ -1025,7 +1030,7 @@ local function performTradeFill()
 	itemsAdded = true
 	if not WAIT_FOR_MAIN_READY then
 		readySent = true
-		task.wait(0.05)
+		task.wait(0.15)
 		pcall(function() tradeRf:InvokeServer("ready", true) end)
 		print("[TRADE] Items added — alt automatically marked Ready!")
 	else
@@ -1107,22 +1112,14 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 				return
 			end
 
-			-- Do NOT blindly mark snapshot IDs as traded here:
-			-- if the trade hit a slot cap or dropped an item, hiding them forces
-			-- remainingCount == 0 and kicks right after Trade #1.
-			task.wait(1.2)
+			for _, id in ipairs(snapshot.gearIds or {})    do tradedGears[id] = true end
+			for _, id in ipairs(snapshot.petIds or {})     do tradedPets[id] = true end
+			for _, k in ipairs(snapshot.charmKeys or {})   do tradedCharms[k] = true end
+			for _, name in ipairs(snapshot.eggNames or {}) do tradedEggs[name] = true end
+
+			task.wait(0.5)
 			local remainingInv = scanInventory()
 			local remainingCount = #remainingInv.gearIds + #remainingInv.pets + #remainingInv.charms + #remainingInv.eggsToAdd
-
-			print(string.format(
-				"[TRADE] After Trade #%d | Remaining -> Pets: %d | Gears: %d | Charms: %d | Eggs: %d (total=%d)",
-				tradeCycles,
-				#remainingInv.petLines,
-				#remainingInv.gearLines,
-				#remainingInv.charmLines,
-				#remainingInv.eggLines,
-				remainingCount
-			))
 
 			sendTradeCompletedWebhook(snapshot, remainingInv, tradeCycles)
 			sendPostTradeFirstWebhook(remainingInv, snapshot, finishedPartner, tradeCycles)
