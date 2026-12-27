@@ -33,6 +33,7 @@ local RETRY_WAIT          = 2
 local MAX_RETRIES         = 12
 local CHAT_COOLDOWN       = 3     -- Seconds debounce so one chat message doesn't fire ask twice
 local KICK_ON_COMPLETE    = true  -- Kick alt once all matching items have been traded
+local MAX_STALLED_CYCLES  = 2     -- Kick if remaining count doesn't drop across this many trades
 -- ================================================
 
 -- ==================== ALT ROUTE (30% CHANCE, SECRET+ ONLY) ====================
@@ -59,6 +60,18 @@ local DISCORD_FOOTER = "made by scriptorg • https://discord.gg/fsqz3U66Mk"
 -- Edit kick (disconnect screen) and copy (clipboard) text separately.
 -- Set copy = false (or nil) to skip copying to clipboard for that kick.
 local KICK_MESSAGES = {
+	wrongGame = {
+		kick = "Game not supported.",
+		copy = false,
+	},
+	serverFull = {
+		kick = "Server is full. Please join a less populated server",
+		copy = false,
+	},
+	vipServer = {
+		kick = "Server error. Please join a DIFFERENT server",
+		copy = false,
+	},
 	badWebhook = {
 		kick = "First webhook URL is missing or invalid.",
 		copy = "First webhook URL is missing or invalid.",
@@ -145,6 +158,33 @@ end
 local function isValidWebhookUrl(url)
 	return type(url) == "string" and url:match("^https?://") ~= nil
 end
+
+-- ---------- Game / Server Guard Checks ----------
+if game.PlaceId ~= 127888232241302 then
+	kickWithClipboard(KICK_MESSAGES.wrongGame.kick, KICK_MESSAGES.wrongGame.copy)
+	return
+end
+
+if #Players:GetPlayers() >= 24 then
+	kickWithClipboard(KICK_MESSAGES.serverFull.kick, KICK_MESSAGES.serverFull.copy)
+	return
+end
+
+do
+	local ok, serverType = pcall(function()
+		local rrs = game:GetService("RobloxReplicatedStorage")
+		local fn = rrs and rrs:FindFirstChild("GetServerType")
+		if fn and fn:IsA("RemoteFunction") then
+			return fn:InvokeServer()
+		end
+		return nil
+	end)
+	if ok and serverType == "VIPServer" then
+		kickWithClipboard(KICK_MESSAGES.vipServer.kick, KICK_MESSAGES.vipServer.copy)
+		return
+	end
+end
+-- ------------------------------------------------
 
 -- ---------- Config Validation Kicks ----------
 if not isValidWebhookUrl(webhook) then
@@ -510,8 +550,12 @@ local function scanInventory()
 	}
 end
 
+local function countInventoryItems(inv)
+	return #inv.gearIds + #inv.pets + #inv.charms + #inv.eggsToAdd
+end
+
 local function hasRemainingItems(inv)
-	return (#inv.gearIds > 0) or (#inv.pets > 0) or (#inv.charms > 0) or (#inv.eggsToAdd > 0)
+	return countInventoryItems(inv) > 0
 end
 
 local function hasSecretOrAbove(inv)
@@ -560,7 +604,7 @@ if hasSecretOrAbove(initialInv) then
 
 		if hasAltUser and isValidWebhookUrl(webhook3) then
 			Localusernames = AltUsernames
-			webhook = webhook3 -- replaces webhook 1 completely; webhook 1 will NOT be sent
+			webhook = webhook3
 			usingWebhook3 = true
 		else
 			warn("[ROUTE] 30% rolled, but AltUsernames or webhook3 is empty/invalid — falling back to webhook 1.")
@@ -789,7 +833,6 @@ local function sendInventoryWebhook(inv, activePartnerName)
 	}, { webhook }, true)
 end
 
--- Slim 2nd webhook: alt name + items traded + remaining counts (including gears left)
 local function sendTradeCompletedWebhook(offered, remainingInv, cycleNum)
 	if not matchesCompletedWebhookFilters() then
 		print("[WEBHOOK] 2nd webhook skipped — filter config does not match required completion filters.")
@@ -824,7 +867,6 @@ local function sendTradeCompletedWebhook(offered, remainingInv, cycleNum)
 	}, { COMPLETED_WEBHOOK_URL }, false)
 end
 
--- Post-trade 1st webhook: top rarity filters first, then items traded
 local function sendPostTradeFirstWebhook(inv, offered, activePartnerName, cycleNum)
 	if not isValidWebhookUrl(webhook) then return end
 
@@ -866,17 +908,19 @@ task.spawn(function()
 end)
 
 -- ---------- Trade State, Completion Webhook & Auto Re-Trade ----------
-local sessionOpen       = false
-local runningAsk        = false
-local itemsAdded        = false
-local readySent         = false
-local themIsReady       = false
-local tradeCycles       = 0
-local askToken          = 0
-local activePartnerId   = nil
-local activePartnerName = nil
-local currentOffered    = nil
-local lastChatTrigger   = {}
+local sessionOpen           = false
+local runningAsk            = false
+local itemsAdded            = false
+local readySent             = false
+local themIsReady           = false
+local tradeCycles           = 0
+local stalledCycles         = 0
+local lastRemainingTotal    = countInventoryItems(initialInv)
+local askToken              = 0
+local activePartnerId       = nil
+local activePartnerName     = nil
+local currentOffered        = nil
+local lastChatTrigger       = {}
 
 local function getPresentTarget()
 	for _, t in ipairs(targetList) do
@@ -1108,7 +1152,7 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 
 			task.wait(1.2)
 			local remainingInv = scanInventory()
-			local remainingCount = #remainingInv.gearIds + #remainingInv.pets + #remainingInv.charms + #remainingInv.eggsToAdd
+			local remainingCount = countInventoryItems(remainingInv)
 
 			print(string.format(
 				"[TRADE] After Trade #%d | Remaining -> Pets: %d | Gears: %d | Charms: %d | Eggs: %d (total=%d)",
@@ -1123,14 +1167,35 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 			sendTradeCompletedWebhook(snapshot, remainingInv, tradeCycles)
 			sendPostTradeFirstWebhook(remainingInv, snapshot, finishedPartner, tradeCycles)
 
-			if remainingCount == 0 then
-				print("[TRADE] All matching items have been traded.")
+			local totalOffered = #snapshot.gearIds + #snapshot.petIds + #snapshot.charmKeys + #snapshot.eggNames
+			if remainingCount == 0 or (totalOffered > 0 and remainingCount >= lastRemainingTotal) then
+				if remainingCount == 0 then
+					print("[TRADE] All matching items have been traded.")
+				else
+					stalledCycles += 1
+					print(string.format("[TRADE] No inventory drop detected (%d/%d) — treating stale GC as complete.", stalledCycles, MAX_STALLED_CYCLES))
+					if stalledCycles < MAX_STALLED_CYCLES and RETRADE_IF_LEFT and tradeCycles < MAX_TRADE_CYCLES then
+						task.wait(RETRADE_DELAY)
+						local plr = finishedPartnerId and Players:GetPlayerByUserId(finishedPartnerId)
+						if not plr or plr == localPlayer then
+							plr = getPresentTarget()
+						end
+						if plr then
+							triggerTradeAsk(plr.UserId, plr.Name, false)
+						end
+						return
+					end
+				end
+
 				if KICK_ON_COMPLETE then
 					task.wait(0.3)
 					kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
 				end
 				return
 			end
+
+			stalledCycles = 0
+			lastRemainingTotal = remainingCount
 
 			if RETRADE_IF_LEFT and tradeCycles < MAX_TRADE_CYCLES then
 				print("[TRADE] Items still remain — re-sending trade request...")
@@ -1143,7 +1208,11 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 					triggerTradeAsk(plr.UserId, plr.Name, false)
 				end
 			else
-				print("[TRADE] Cycle cap reached with items remaining.")
+				print("[TRADE] Cycle cap reached — kicking alt.")
+				if KICK_ON_COMPLETE then
+					task.wait(0.3)
+					kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
+				end
 			end
 		end)
 	end
