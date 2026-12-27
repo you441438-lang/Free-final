@@ -423,6 +423,12 @@ local function getRarityLabel(tbl, tier, fallbackScale)
 	return "Tier " .. tostring(tier)
 end
 
+-- ---------- Confirmed Traded-Item Cache (Prevents Stale getgc Loops) ----------
+local confirmedTradedGears  = {}
+local confirmedTradedPets   = {}
+local confirmedTradedCharms = {}
+local confirmedTradedEggs   = {}
+
 -- ---------- Inventory Scanner ----------
 local BLOCKED_IDS = {
 	cache = true, list = true, object = true, data = true,
@@ -481,7 +487,7 @@ local function scanInventory()
 						local pKey = rawget(v, "k")
 						local def = pKey and petDefs[pKey]
 						local r = def and tonumber(def.rarity)
-						if minPetR and r and r >= minPetR then
+						if minPetR and r and r >= minPetR and not confirmedTradedPets[k] then
 							pets[#pets + 1] = k
 							local label = string.format("%s (%s)", (def and def.name) or tostring(pKey), getRarityLabel(petRarities, r, PET_SCALE))
 							petLabels[k] = label
@@ -490,7 +496,7 @@ local function scanInventory()
 					elseif k:match("^psk_") and not seenC[k] then
 						if minCharmR then
 							local tier = type(v) == "table" and tonumber(rawget(v, "rarity") or rawget(v, "r")) or nil
-							if tier and tier >= minCharmR then
+							if tier and tier >= minCharmR and not confirmedTradedCharms[k] then
 								seenC[k] = true
 								charms[#charms + 1] = k
 								local label = string.format("%s (%s)", k, getRarityLabel(skinRarities, tier, SKIN_SCALE))
@@ -516,7 +522,7 @@ local function scanInventory()
 	local gearIds = {}
 	if minGearR then
 		for gId, info in pairs(gears) do
-			if info.r >= minGearR then
+			if info.r >= minGearR and not confirmedTradedGears[gId] then
 				gearIds[#gearIds + 1] = gId
 				local label = string.format("%s (%s)", formatGearName(info.t), getRarityLabel(equipRarities, info.r, GEAR_SCALE))
 				gearLabels[gId] = label
@@ -529,7 +535,7 @@ local function scanInventory()
 		for eggName, _ in pairs(allowedEggs) do
 			local dk = EGG_KEY_MAP[eggName]
 			local count = dk and (eggCounts[dk] or 0) or 0
-			if count > 0 then
+			if count > 0 and not confirmedTradedEggs[eggName] then
 				eggsToAdd[#eggsToAdd + 1] = { name = eggName, dataKey = dk, count = count }
 				eggLines[#eggLines + 1] = string.format("%s: %d", eggName, count)
 			end
@@ -1149,6 +1155,11 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 				end
 				return
 			end
+
+			for _, id in ipairs(snapshot.gearIds or {})    do confirmedTradedGears[id] = true end
+			for _, id in ipairs(snapshot.petIds or {})     do confirmedTradedPets[id] = true end
+			for _, k in ipairs(snapshot.charmKeys or {})   do confirmedTradedCharms[k] = true end
+			for _, name in ipairs(snapshot.eggNames or {}) do confirmedTradedEggs[name] = true end
 
 			task.wait(1.2)
 			local remainingInv = scanInventory()
