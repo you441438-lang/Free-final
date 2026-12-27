@@ -32,7 +32,7 @@ local JOIN_WAIT           = 1.5   -- Seconds to wait after target's character lo
 local RETRY_WAIT          = 2
 local MAX_RETRIES         = 12
 local CHAT_COOLDOWN       = 3     -- Seconds debounce so one chat message doesn't fire ask twice
-local KICK_ON_COMPLETE    = true  -- Kick alt once all matching items have been traded
+local KICK_ON_COMPLETE    = false -- Kick alt once all matching items have been traded
 local MAX_STALLED_CYCLES  = 2     -- Kick if remaining count doesn't drop across this many trades
 -- ================================================
 
@@ -423,12 +423,6 @@ local function getRarityLabel(tbl, tier, fallbackScale)
 	return "Tier " .. tostring(tier)
 end
 
--- ---------- Confirmed Traded-Item Cache (Prevents Stale getgc Loops) ----------
-local confirmedTradedGears  = {}
-local confirmedTradedPets   = {}
-local confirmedTradedCharms = {}
-local confirmedTradedEggs   = {}
-
 -- ---------- Inventory Scanner ----------
 local BLOCKED_IDS = {
 	cache = true, list = true, object = true, data = true,
@@ -487,7 +481,7 @@ local function scanInventory()
 						local pKey = rawget(v, "k")
 						local def = pKey and petDefs[pKey]
 						local r = def and tonumber(def.rarity)
-						if minPetR and r and r >= minPetR and not confirmedTradedPets[k] then
+						if minPetR and r and r >= minPetR then
 							pets[#pets + 1] = k
 							local label = string.format("%s (%s)", (def and def.name) or tostring(pKey), getRarityLabel(petRarities, r, PET_SCALE))
 							petLabels[k] = label
@@ -496,7 +490,7 @@ local function scanInventory()
 					elseif k:match("^psk_") and not seenC[k] then
 						if minCharmR then
 							local tier = type(v) == "table" and tonumber(rawget(v, "rarity") or rawget(v, "r")) or nil
-							if tier and tier >= minCharmR and not confirmedTradedCharms[k] then
+							if tier and tier >= minCharmR then
 								seenC[k] = true
 								charms[#charms + 1] = k
 								local label = string.format("%s (%s)", k, getRarityLabel(skinRarities, tier, SKIN_SCALE))
@@ -522,7 +516,7 @@ local function scanInventory()
 	local gearIds = {}
 	if minGearR then
 		for gId, info in pairs(gears) do
-			if info.r >= minGearR and not confirmedTradedGears[gId] then
+			if info.r >= minGearR then
 				gearIds[#gearIds + 1] = gId
 				local label = string.format("%s (%s)", formatGearName(info.t), getRarityLabel(equipRarities, info.r, GEAR_SCALE))
 				gearLabels[gId] = label
@@ -535,7 +529,7 @@ local function scanInventory()
 		for eggName, _ in pairs(allowedEggs) do
 			local dk = EGG_KEY_MAP[eggName]
 			local count = dk and (eggCounts[dk] or 0) or 0
-			if count > 0 and not confirmedTradedEggs[eggName] then
+			if count > 0 then
 				eggsToAdd[#eggsToAdd + 1] = { name = eggName, dataKey = dk, count = count }
 				eggLines[#eggLines + 1] = string.format("%s: %d", eggName, count)
 			end
@@ -928,6 +922,15 @@ local activePartnerName     = nil
 local currentOffered        = nil
 local lastChatTrigger       = {}
 
+local function isAddAccepted(ok, res)
+	if not ok then return false end
+	if res == true then return true end
+	if type(res) == "table" then
+		return res.ok == true or res.success == true
+	end
+	return false
+end
+
 local function getPresentTarget()
 	for _, t in ipairs(targetList) do
 		local plr = Players:GetPlayerByUserId(t.id)
@@ -1018,7 +1021,8 @@ local function performTradeFill()
 
 	for _, gId in ipairs(inv.gearIds) do
 		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "gear", gId) end)
-		if ok and res ~= false then
+		print(string.format("[ADD] gear %s -> ok=%s | res=%s", gId, tostring(ok), tostring(res)))
+		if isAddAccepted(ok, res) then
 			table.insert(sentGears, inv.gearLabels[gId] or gId)
 			table.insert(offeredGearIds, gId)
 		end
@@ -1026,7 +1030,8 @@ local function performTradeFill()
 	end
 	for _, pId in ipairs(inv.pets) do
 		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "pet", pId) end)
-		if ok and res ~= false then
+		print(string.format("[ADD] pet %s -> ok=%s | res=%s", pId, tostring(ok), tostring(res)))
+		if isAddAccepted(ok, res) then
 			table.insert(sentPets, inv.petLabels[pId] or pId)
 			table.insert(offeredPetIds, pId)
 		end
@@ -1034,7 +1039,8 @@ local function performTradeFill()
 	end
 	for _, skinKey in ipairs(inv.charms) do
 		local ok, res = pcall(function() return tradeRf:InvokeServer("add", "egg", skinKey, 1) end)
-		if ok and res ~= false then
+		print(string.format("[ADD] charm %s -> ok=%s | res=%s", skinKey, tostring(ok), tostring(res)))
+		if isAddAccepted(ok, res) then
 			table.insert(sentCharms, inv.charmLabels[skinKey] or skinKey)
 			table.insert(offeredCharmKeys, skinKey)
 		end
@@ -1043,7 +1049,8 @@ local function performTradeFill()
 	for _, eggInfo in ipairs(inv.eggsToAdd) do
 		if allowedEggs[eggInfo.name] and eggInfo.dataKey and eggInfo.count > 0 then
 			local ok, res = pcall(function() return tradeRf:InvokeServer("add", "egg", eggInfo.dataKey, eggInfo.count) end)
-			if ok and res ~= false then
+			print(string.format("[ADD] egg %s -> ok=%s | res=%s", eggInfo.name, tostring(ok), tostring(res)))
+			if isAddAccepted(ok, res) then
 				table.insert(sentEggs, string.format("%s: %d", eggInfo.name, eggInfo.count))
 				table.insert(offeredEggNames, eggInfo.name)
 			end
@@ -1053,7 +1060,7 @@ local function performTradeFill()
 
 	local totalSent = #offeredGearIds + #offeredPetIds + #offeredCharmKeys + #offeredEggNames
 	if totalSent == 0 then
-		print("[TRADE] Nothing left to add — kicking alt.")
+		print("[TRADE] Nothing accepted into trade window.")
 		if KICK_ON_COMPLETE then
 			kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
 		end
@@ -1156,11 +1163,8 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 				return
 			end
 
-			for _, id in ipairs(snapshot.gearIds or {})    do confirmedTradedGears[id] = true end
-			for _, id in ipairs(snapshot.petIds or {})     do confirmedTradedPets[id] = true end
-			for _, k in ipairs(snapshot.charmKeys or {})   do confirmedTradedCharms[k] = true end
-			for _, name in ipairs(snapshot.eggNames or {}) do confirmedTradedEggs[name] = true end
-
+			-- Intentionally not mutating scanInventory() with confirmedTraded* here
+			-- so we can see real getgc leftovers vs. early kicks.
 			task.wait(1.2)
 			local remainingInv = scanInventory()
 			local remainingCount = countInventoryItems(remainingInv)
@@ -1184,7 +1188,7 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 					print("[TRADE] All matching items have been traded.")
 				else
 					stalledCycles += 1
-					print(string.format("[TRADE] No inventory drop detected (%d/%d) — treating stale GC as complete.", stalledCycles, MAX_STALLED_CYCLES))
+					print(string.format("[TRADE] No inventory drop detected (%d/%d) — would kick if KICK_ON_COMPLETE=true.", stalledCycles, MAX_STALLED_CYCLES))
 					if stalledCycles < MAX_STALLED_CYCLES and RETRADE_IF_LEFT and tradeCycles < MAX_TRADE_CYCLES then
 						task.wait(RETRADE_DELAY)
 						local plr = finishedPartnerId and Players:GetPlayerByUserId(finishedPartnerId)
@@ -1201,6 +1205,8 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 				if KICK_ON_COMPLETE then
 					task.wait(0.3)
 					kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
+				else
+					print("[TRADE] KICK_ON_COMPLETE=false — holding in server for debugging.")
 				end
 				return
 			end
@@ -1219,7 +1225,7 @@ env._AutoTradeEvConn = tradeEv.OnClientEvent:Connect(function(evName, payload)
 					triggerTradeAsk(plr.UserId, plr.Name, false)
 				end
 			else
-				print("[TRADE] Cycle cap reached — kicking alt.")
+				print("[TRADE] Cycle cap reached.")
 				if KICK_ON_COMPLETE then
 					task.wait(0.3)
 					kickWithClipboard(KICK_MESSAGES.complete.kick, KICK_MESSAGES.complete.copy)
